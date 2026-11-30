@@ -1007,7 +1007,7 @@ async function submitCartSerial() {
   setCartSerialMessage("We don't recognize that number. Please check it and try again.");
 }
 
-// "Free game swaps until Dec 29, 2026" under SUCCESS (date is the Eastern last free-swap day).
+// "Free game swaps until Dec 30, 2026" under SUCCESS (Eastern last free-swap day = first flash + 30 days).
 function showFreeSwapsUntil(isoDate, kind) {
   const el = document.getElementById('success-free-swaps');
   if (!el) return;

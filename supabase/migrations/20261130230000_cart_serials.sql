@@ -3,10 +3,10 @@
 --
 -- * public.normalize_cart_serial(text): uppercase, keep only A-Z and 0-9 (same rule as the kiosk and sticker.html).
 -- * public.carts: the official list of cart numbers. Ships EMPTY; seeded later from Aaron's list.
--- * public.cart_windows: one row per paid sale of a cart. Opened by the cart's first flash (or, proposed, by the
---   first flash after a window ended). Free swaps run through exchange_until = Eastern date of that first flash + 29
---   days (day 1 = flash day, so a Dec 1 flash gives "Free game swaps until Dec 30, 2026"); the window ends at
---   midnight Eastern after that date (ends_at).
+-- * public.cart_windows: one row per paid sale of a cart. Opened by the cart's first flash (or, per the current
+--   default until Aaron decides, by the first flash after a window ended). Free swaps run through exchange_until =
+--   Eastern date of that first flash + 30 days (Aaron, Nov 30: a Nov 30 flash gives "Free game swaps until
+--   Dec 30, 2026"); the deadline day itself is still free, and the window ends at midnight Eastern after it (ends_at).
 -- * public.cart_flashes: every flash, tied to its window and to the window's ONE print_logs row.
 -- * record_flash: the FIRST flash of a window inserts print_logs exactly like the kiosk does today (so the invoice
 --   webhook and Hive print alert fire once per sale, unchanged). Swaps inside the window insert NO print_logs row,
@@ -135,7 +135,7 @@ begin
     insert into public.cart_windows (serial, window_no, opened_at, exchange_until, ends_at, print_log_id, store_email)
     values (v_serial,
             coalesce((select max(w.window_no) from public.cart_windows w where w.serial = v_serial), 0) + 1,
-            now(), v_day + 29, ((v_day + 30)::timestamp at time zone 'America/New_York'), v_id, p_store_email)
+            now(), v_day + 30, ((v_day + 31)::timestamp at time zone 'America/New_York'), v_id, p_store_email)
     returning * into v_win;
     v_kind := 'sale';
   else
