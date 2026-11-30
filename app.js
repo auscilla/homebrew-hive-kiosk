@@ -142,6 +142,14 @@ function navigateTo(screenId) {
   if (screenId === 'screen-insert-cartridge') resetTermsAgreement();
 }
 
+// Kiosk shows the short kiosk_description (what the game is and how it plays);
+// the website keeps the full description with credits and licensing.
+// Falls back to the full description when a game has no kiosk text yet.
+function kioskDescription(game) {
+  const short = game && typeof game.kiosk_description === 'string' ? game.kiosk_description.trim() : '';
+  return short || (game && game.description) || '';
+}
+
 function renderGames(gamesList) {
   const grid = document.getElementById('game-grid');
   if (!grid) return;
@@ -151,7 +159,7 @@ function renderGames(gamesList) {
       <img src="${game.image_url}" alt="${game.title || game.name}" class="w-full aspect-square object-cover rounded-lg mb-2 bg-zinc-950" />
       <div>
         <h4 class="text-[12px] font-bold text-amber-400 mb-1 leading-tight whitespace-nowrap overflow-hidden text-ellipsis block">${game.title || game.name}</h4>
-        <p class="text-[8px] text-zinc-400 line-clamp-3 leading-relaxed mb-2">${game.description}</p>
+        <p class="text-[8px] text-zinc-400 line-clamp-3 leading-relaxed mb-2">${kioskDescription(game)}</p>
       </div>
     </div>
   `).join('');
@@ -255,7 +263,7 @@ function openCheckout(gameId) {
   document.getElementById('detail-price').innerText = `Price: ${selectedGame.price || '$0.00'}`;
   document.getElementById('detail-img').src = selectedGame.image_url;
   
-  document.getElementById('detail-description').innerText = selectedGame.description || 'No description available for this game.';
+  document.getElementById('detail-description').innerText = kioskDescription(selectedGame) || 'No description available for this game.';
 
   const video = document.getElementById('preview-video');
   const videoSrc = document.getElementById('preview-video-src');
