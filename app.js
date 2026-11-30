@@ -3,7 +3,7 @@ const SUPABASE_KEY = 'sb_publishable_I27CpcilWluOjUSSb6y_pQ_t9ylEjmB';
 const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // Cache-busting: local images built in JS carry the same ?v= token as index.html's images.
-const ASSET_VERSION = '22';
+const ASSET_VERSION = '23';
 // The version this app.js was loaded as (from its own <script src="app.js?v=...">).
 const RUNNING_APP_VERSION = (() => {
   try { return new URL(document.currentScript.src).searchParams.get('v'); } catch (e) { return null; }
@@ -451,9 +451,25 @@ function setCurrentUser(user) {
   updateWishlistButtonUI();
 }
 
+// Bumped on every logout so a Log In / Sign Up reply that lands after the kiosk went
+// home is ignored instead of logging someone back in.
+let authSessionEpoch = 0;
+
 function logoutUser() {
+  authSessionEpoch++;
   currentUser = null;
+  selectedGameForWishlist = null;
   localStorage.removeItem('kiosk_user_email');
+  sessionStorage.removeItem('kiosk_user_email');
+  // Clear every customer email / PIN field so the next person starts blank.
+  ['wishlist-email-input', 'wishlist-pin-input', 'wishlist-pin-confirm-input',
+   'label-email-input', 'label-pin-input'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const authModal = document.getElementById('modal-wishlist-auth');
+  if (authModal) { authModal.classList.add('hidden'); authModal.style.paddingBottom = ''; }
+  document.getElementById('wishlist-error-msg')?.classList.add('hidden');
 
   const loginText = document.getElementById('login-text');
   if (loginText) loginText.innerText = 'Login';
@@ -466,8 +482,11 @@ function logoutUser() {
 }
 
 async function checkSavedUserSession() {
-  const savedEmail = localStorage.getItem('kiosk_user_email');
-  if (!savedEmail) return;
+  // A kiosk restart always starts logged out: drop any saved customer email.
+  localStorage.removeItem('kiosk_user_email');
+  return;
+  // eslint-disable-next-line no-unreachable
+  const savedEmail = null;
   try {
     const { data: user } = await supabaseClient
       .from('users')
@@ -664,7 +683,8 @@ function closeWishlistAuthModal() {
   document.getElementById('keyboard-wrapper')?.classList.add('hidden');
 }
 
-async function finishAuth(user) {
+async function finishAuth(user, epoch = authSessionEpoch) {
+  if (epoch !== authSessionEpoch) return; // kiosk went home meanwhile: stay logged out
   setCurrentUser(user);
   if (selectedGameForWishlist) await toggleGameWishlistStatus();
   closeWishlistAuthModal();
@@ -676,6 +696,7 @@ async function handleWishlistSubmission() {
   const pinAgain = document.getElementById('wishlist-pin-confirm-input')?.value.trim() || '';
   const saveBtn = document.getElementById('btn-save-wishlist');
   const signup = authMode === 'signup';
+  const epoch = authSessionEpoch;
 
   if (!isValidCustomerEmail(email)) { showAuthError('Please enter a valid email address.'); return; }
   if (!/^\d{4}$/.test(pin)) { showAuthError('Your PIN must be exactly 4 numbers.'); return; }
@@ -702,7 +723,7 @@ async function handleWishlistSubmission() {
         showAuthError("That email and PIN don't match an account. New here? Tap Sign Up.");
         return;
       }
-      await finishAuth(user);
+      await finishAuth(user, epoch);
       return;
     }
 
@@ -727,7 +748,7 @@ async function handleWishlistSubmission() {
       .single();
 
     if (insertError || !created) throw insertError || new Error('No account returned');
-    await finishAuth(created);
+    await finishAuth(created, epoch);
   } catch (err) {
     console.error('Login/Sign Up error:', err);
     showAuthError('Something went wrong. Please try again.');
