@@ -3,7 +3,7 @@ const SUPABASE_KEY = 'sb_publishable_I27CpcilWluOjUSSb6y_pQ_t9ylEjmB';
 const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // Cache-busting: local images built in JS carry the same ?v= token as index.html's images.
-const ASSET_VERSION = '21';
+const ASSET_VERSION = '22';
 // The version this app.js was loaded as (from its own <script src="app.js?v=...">).
 const RUNNING_APP_VERSION = (() => {
   try { return new URL(document.currentScript.src).searchParams.get('v'); } catch (e) { return null; }
@@ -157,15 +157,33 @@ function renderGames(gamesList) {
   `).join('');
 }
 
+// Category tabs. Each key maps to a label stored in public.games.categories (text[]).
+// 'all' shows every game in sort_order; 'a-z' shows every game sorted by title.
+const CATEGORY_LABELS = {
+  'top-rated': 'Top Rated',
+  'long-plays': 'Long Plays',
+  'rpgs': 'RPGs',
+  'platformers': 'Platformers',
+  'shmups': 'Shoot-em-ups'
+};
+const CATEGORY_BTN_ACTIVE = 'category-btn active shrink-0 whitespace-nowrap px-2.5 py-2 rounded-full bg-zinc-100 text-black font-bold text-[10px]';
+const CATEGORY_BTN_IDLE = 'category-btn shrink-0 whitespace-nowrap px-2.5 py-2 rounded-full bg-zinc-800 text-zinc-300 font-bold text-[10px] border border-zinc-700';
+
+function gameCategories(game) {
+  const raw = game && game.categories;
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) return parsed; } catch (e) {}
+    return raw.replace(/^\{|\}$/g, '').split(',').map(c => c.replace(/"/g, '').trim()).filter(Boolean);
+  }
+  return [];
+}
+
 function filterCategory(categoryName) {
   currentCategory = categoryName;
 
   document.querySelectorAll('.category-btn').forEach(btn => {
-    if (btn.innerText.toLowerCase() === categoryName.toLowerCase() || (categoryName === 'all' && btn.innerText === 'All Games')) {
-      btn.className = 'category-btn active px-4 py-2 rounded-full bg-zinc-100 text-black font-bold text-xs';
-    } else {
-      btn.className = 'category-btn px-4 py-2 rounded-full bg-zinc-800 text-zinc-300 font-bold text-xs border border-zinc-700';
-    }
+    btn.className = btn.dataset.category === categoryName ? CATEGORY_BTN_ACTIVE : CATEGORY_BTN_IDLE;
   });
 
   applyFilters();
@@ -173,15 +191,20 @@ function filterCategory(categoryName) {
 
 function applyFilters() {
   const query = document.getElementById('search-input')?.value.trim().toLowerCase() || '';
+  const label = CATEGORY_LABELS[currentCategory];
 
-  const filtered = GAMES_DATA.filter(game => {
+  let filtered = GAMES_DATA.filter(game => {
     const gameTitle = (game.title || game.name || '').toLowerCase();
-    const matchesCategory = currentCategory === 'all' || 
-      (game.category && game.category.toLowerCase() === currentCategory.toLowerCase());
+    const matchesCategory = !label || gameCategories(game).some(c => c.toLowerCase() === label.toLowerCase());
     const matchesSearch = !query || gameTitle.includes(query);
 
     return matchesCategory && matchesSearch;
   });
+
+  if (currentCategory === 'a-z') {
+    filtered = filtered.slice().sort((a, b) =>
+      (a.title || a.name || '').localeCompare(b.title || b.name || '', undefined, { sensitivity: 'base', numeric: true }));
+  }
 
   // A new search or category always starts again at page 1.
   filteredGames = filtered;
@@ -540,102 +563,177 @@ function closeUserWishlistView() {
   if (modal) modal.classList.add('hidden');
 }
 
-function openWishlistAuthModal(game = null) {
-  if (game) selectedGameForWishlist = game;
+/* ==================== LOG IN / SIGN UP MODAL ====================
+   One box for both. Log In = email + 4-digit PIN. Sign Up = email + PIN twice; the
+   two PINs must match before anything is sent. Opened from the Login button (plain
+   account box) or from a wishlist save (wishlist wording, then the game is saved). */
+let authMode = 'login'; // 'login' | 'signup'
+
+const AUTH_TAB_ACTIVE = 'auth-tab py-2 rounded-lg font-bold text-xs bg-amber-500 text-black';
+const AUTH_TAB_IDLE = 'auth-tab py-2 rounded-lg font-bold text-xs bg-transparent text-zinc-400';
+
+function authSubmitLabel() {
+  if (authMode === 'signup') return selectedGameForWishlist ? 'SIGN UP & SAVE' : 'CREATE ACCOUNT';
+  return selectedGameForWishlist ? 'LOG IN & SAVE' : 'LOG IN';
+}
+
+function showAuthError(text) {
+  const errorMsg = document.getElementById('wishlist-error-msg');
+  if (!errorMsg) return;
+  errorMsg.innerText = text;
+  errorMsg.classList.remove('hidden');
+}
+
+function hideAuthError() {
+  document.getElementById('wishlist-error-msg')?.classList.add('hidden');
+}
+
+function setAuthMode(mode) {
+  authMode = mode === 'signup' ? 'signup' : 'login';
+  const signup = authMode === 'signup';
+  const gameTitle = selectedGameForWishlist?.title || selectedGameForWishlist?.name || '';
+
+  const title = document.getElementById('auth-modal-title');
+  if (title) {
+    title.innerText = selectedGameForWishlist ? 'Save to Wishlist' : (signup ? 'Create Your Account' : 'Log In');
+  }
+
+  const subtitle = document.getElementById('auth-modal-subtitle');
+  if (subtitle) {
+    if (selectedGameForWishlist) {
+      subtitle.innerText = signup
+        ? `New here? Make a free account to save ${gameTitle || 'this game'}.`
+        : `Log in to save ${gameTitle || 'this game'} to your wishlist.`;
+    } else {
+      subtitle.innerText = signup
+        ? 'New here? Pick your email and a 4-digit PIN.'
+        : 'Welcome back! Enter your email and 4-digit PIN.';
+    }
+  }
 
   const titleSpan = document.getElementById('wishlist-game-title');
-  if (titleSpan) titleSpan.innerText = selectedGameForWishlist?.title || selectedGameForWishlist?.name || '';
-  
-  document.getElementById('wishlist-email-input').value = '';
-  document.getElementById('wishlist-pin-input').value = '';
+  if (titleSpan) titleSpan.innerText = gameTitle;
+
+  const pinLabel = document.getElementById('auth-pin-label');
+  if (pinLabel) pinLabel.innerText = signup ? 'Choose a 4-Digit PIN' : '4-Digit PIN';
+
+  const confirmRow = document.getElementById('auth-pin-confirm-row');
+  if (confirmRow) {
+    confirmRow.classList.toggle('hidden', !signup);
+    confirmRow.classList.toggle('flex', signup);
+  }
+
+  const loginTab = document.getElementById('btn-auth-tab-login');
+  const signupTab = document.getElementById('btn-auth-tab-signup');
+  if (loginTab) { loginTab.className = signup ? AUTH_TAB_IDLE : AUTH_TAB_ACTIVE; loginTab.setAttribute('aria-selected', String(!signup)); }
+  if (signupTab) { signupTab.className = signup ? AUTH_TAB_ACTIVE : AUTH_TAB_IDLE; signupTab.setAttribute('aria-selected', String(signup)); }
 
   const saveBtn = document.getElementById('btn-save-wishlist');
-  if (saveBtn) saveBtn.innerText = 'SAVE TO WISHLIST';
+  if (saveBtn) { saveBtn.disabled = false; saveBtn.innerText = authSubmitLabel(); }
 
-  const errorMsg = document.getElementById('wishlist-error-msg');
-  if (errorMsg) errorMsg.classList.add('hidden');
+  hideAuthError();
+}
 
+function resetAuthFields() {
+  ['wishlist-email-input', 'wishlist-pin-input', 'wishlist-pin-confirm-input'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+}
+
+function showAuthModal(mode) {
+  resetAuthFields();
+  setAuthMode(mode);
   const modal = document.getElementById('modal-wishlist-auth');
-  if (modal) modal.classList.remove('hidden');
+  if (modal) { modal.classList.remove('hidden'); modal.scrollTop = 0; }
+}
+
+function openWishlistAuthModal(game = null) {
+  if (game) selectedGameForWishlist = game;
+  showAuthModal('login');
 }
 
 function openLoginModal() {
   selectedGameForWishlist = null;
-
-  const titleSpan = document.getElementById('wishlist-game-title');
-  if (titleSpan) titleSpan.innerText = 'Account Login';
-
-  document.getElementById('wishlist-email-input').value = '';
-  document.getElementById('wishlist-pin-input').value = '';
-
-  const saveBtn = document.getElementById('btn-save-wishlist');
-  if (saveBtn) saveBtn.innerText = 'LOGIN';
-
-  const errorMsg = document.getElementById('wishlist-error-msg');
-  if (errorMsg) errorMsg.classList.add('hidden');
-
-  const modal = document.getElementById('modal-wishlist-auth');
-  if (modal) modal.classList.remove('hidden');
+  showAuthModal('login');
 }
 
 function closeWishlistAuthModal() {
   const modal = document.getElementById('modal-wishlist-auth');
-  if (modal) modal.classList.add('hidden');
+  if (modal) { modal.classList.add('hidden'); modal.style.paddingBottom = ''; }
+  document.getElementById('keyboard-wrapper')?.classList.add('hidden');
+}
+
+async function finishAuth(user) {
+  setCurrentUser(user);
+  if (selectedGameForWishlist) await toggleGameWishlistStatus();
+  closeWishlistAuthModal();
 }
 
 async function handleWishlistSubmission() {
-  const emailInput = document.getElementById('wishlist-email-input').value.trim().toLowerCase();
-  const pinInput = document.getElementById('wishlist-pin-input').value.trim();
-  const errorMsg = document.getElementById('wishlist-error-msg');
+  const email = document.getElementById('wishlist-email-input').value.trim().toLowerCase();
+  const pin = document.getElementById('wishlist-pin-input').value.trim();
+  const pinAgain = document.getElementById('wishlist-pin-confirm-input')?.value.trim() || '';
   const saveBtn = document.getElementById('btn-save-wishlist');
+  const signup = authMode === 'signup';
 
-  if (!emailInput || !/^\d{4}$/.test(pinInput)) {
-    if (errorMsg) {
-      errorMsg.innerText = 'Does Not Match, try again.';
-      errorMsg.classList.remove('hidden');
-    }
+  if (!isValidCustomerEmail(email)) { showAuthError('Please enter a valid email address.'); return; }
+  if (!/^\d{4}$/.test(pin)) { showAuthError('Your PIN must be exactly 4 numbers.'); return; }
+  if (signup && pin !== pinAgain) {
+    showAuthError("Your PINs don't match. Enter the same 4-digit PIN in both boxes.");
     return;
   }
+  hideAuthError();
 
   saveBtn.disabled = true;
-  saveBtn.innerText = 'PROCESSING...';
+  saveBtn.innerText = signup ? 'CREATING ACCOUNT...' : 'LOGGING IN...';
 
   try {
-    const { data: user, error: loginError } = await supabaseClient
-      .from('users')
-      .select('*')
-      .eq('email', emailInput)
-      .eq('pin', pinInput)
-      .eq('account_type', 'gamer')
-      .single();
+    if (!signup) {
+      const { data: user, error } = await supabaseClient
+        .from('users')
+        .select('*')
+        .eq('email', email)
+        .eq('pin', pin)
+        .eq('account_type', 'gamer')
+        .maybeSingle();
 
-    if (loginError || !user) {
-      if (errorMsg) {
-        errorMsg.innerText = 'Does Not Match, try again.';
-        errorMsg.classList.remove('hidden');
+      if (error || !user) {
+        showAuthError("That email and PIN don't match an account. New here? Tap Sign Up.");
+        return;
       }
-      saveBtn.disabled = false;
-      saveBtn.innerText = selectedGameForWishlist ? 'SAVE TO WISHLIST' : 'LOGIN';
+      await finishAuth(user);
       return;
     }
 
-    setCurrentUser(user);
+    // Sign Up: one account per email.
+    const { data: existing, error: lookupError } = await supabaseClient
+      .from('users')
+      .select('id')
+      .ilike('email', email)
+      .eq('account_type', 'gamer')
+      .limit(1);
 
-    if (selectedGameForWishlist) {
-      await toggleGameWishlistStatus();
-      closeWishlistAuthModal();
-    } else {
-      closeWishlistAuthModal();
+    if (lookupError) throw lookupError;
+    if (existing && existing.length) {
+      showAuthError('That email already has an account. Tap Log In instead.');
+      return;
     }
 
+    const { data: created, error: insertError } = await supabaseClient
+      .from('users')
+      .insert([{ email, pin, account_type: 'gamer' }])
+      .select()
+      .single();
+
+    if (insertError || !created) throw insertError || new Error('No account returned');
+    await finishAuth(created);
   } catch (err) {
-    console.error('Wishlist/Login error:', err);
-    if (errorMsg) {
-      errorMsg.innerText = 'Does Not Match, try again.';
-      errorMsg.classList.remove('hidden');
-    }
+    console.error('Login/Sign Up error:', err);
+    showAuthError('Something went wrong. Please try again.');
   } finally {
     saveBtn.disabled = false;
+    saveBtn.innerText = authSubmitLabel();
   }
 }
 
@@ -1237,6 +1335,8 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-wishlist')?.addEventListener('click', toggleGameWishlistStatus);
   document.getElementById('btn-cancel-wishlist')?.addEventListener('click', closeWishlistAuthModal);
   document.getElementById('btn-save-wishlist')?.addEventListener('click', handleWishlistSubmission);
+  document.getElementById('btn-auth-tab-login')?.addEventListener('click', () => setAuthMode('login'));
+  document.getElementById('btn-auth-tab-signup')?.addEventListener('click', () => setAuthMode('signup'));
 
   document.getElementById('btn-lightbox-close')?.addEventListener('click', closeLightbox);
   document.getElementById('btn-lightbox-next')?.addEventListener('click', lightboxNext);
@@ -1404,6 +1504,23 @@ document.addEventListener('DOMContentLoaded', () => {
     if (overlap > 0) modal.scrollTop += overlap;
   }
 
+  // Log In / Sign Up box: keep the focused field (and the button under it) above the keyboard.
+  function liftAuthModalForKeyboard(input) {
+    const modal = document.getElementById('modal-wishlist-auth');
+    const kb = document.getElementById('keyboard-wrapper');
+    if (!modal || !kb || modal.classList.contains('hidden') || !modal.contains(input)) return;
+    modal.style.paddingBottom = kb.offsetHeight + 'px';
+    requestAnimationFrame(() => {
+      const kbTop = kb.getBoundingClientRect().top;
+      const r = input.getBoundingClientRect();
+      const btn = document.getElementById('btn-save-wishlist')?.getBoundingClientRect();
+      // Prefer showing the submit button too, but never push the focused field off the top.
+      let shift = btn ? Math.min(btn.bottom + 8 - kbTop, r.top - 8) : 0;
+      shift = Math.max(shift, r.bottom + 12 - kbTop);
+      if (shift > 0 || r.top < 8) modal.scrollTop += shift > 0 ? shift : r.top - 8;
+    });
+  }
+
   function onChange(input) {
     if (activeInput) {
       activeInput.value = input;
@@ -1446,12 +1563,15 @@ document.addEventListener('DOMContentLoaded', () => {
       
       document.getElementById("keyboard-wrapper").classList.remove("hidden");
       if (activeInput.id === 'label-email-input') liftLabelEmailForKeyboard(true);
+      liftAuthModalForKeyboard(activeInput);
     });
   });
 
   document.getElementById("btn-close-keyboard").addEventListener("click", () => {
     document.getElementById("keyboard-wrapper").classList.add("hidden");
     liftLabelEmailForKeyboard(false);
+    const authModal = document.getElementById('modal-wishlist-auth');
+    if (authModal) { authModal.style.paddingBottom = ''; authModal.scrollTop = 0; }
     if (activeInput) activeInput.blur();
   });
 
