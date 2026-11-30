@@ -30,8 +30,9 @@ const PRINT_LOG_WAIT_MS = 3000;   // longest the success screen waits on Supabas
 const FLASH_CLIENT_TIMEOUT_MS = 155000; // a bit longer than the bridge's 150 s FlashGBX timeout (4 MB ROMs)
 
 // CART SERIALS (feature flag, OFF by default). When on, the customer types the serial on the
-// back of the cart before flashing, and billing goes through record_flash (first flash of a game
-// on a cart is billed, a reflash of the same game is $0). Staff turn it on for testing with
+// back of the cart before flashing, and billing goes through record_flash: the cart's first flash
+// is the sale (one print_logs row), and re-flashes for 30 days after it are free swaps (no
+// print_logs row). The success screen shows the free-swap deadline. Staff turn it on for testing with
 // localStorage.setItem('kiosk_cart_serials', 'on') and off with removeItem. Needs the
 // 001-cart-serials SQL (carts, cart_flashes, check_cart, record_flash) applied first.
 const CART_SERIALS_ENABLED = localStorage.getItem('kiosk_cart_serials') === 'on';
@@ -1006,9 +1007,21 @@ async function submitCartSerial() {
   setCartSerialMessage("We don't recognize that number. Please check it and try again.");
 }
 
+// "Free game swaps until Dec 29, 2026" under SUCCESS (date is the Eastern last free-swap day).
+function showFreeSwapsUntil(isoDate, kind) {
+  const el = document.getElementById('success-free-swaps');
+  if (!el) return;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate || '');
+  if (!m) { el.textContent = ''; el.classList.add('hidden'); return; }
+  const when = new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  el.textContent = (kind === 'sale' ? '' : 'Game swapped! ') + `Free game swaps on this cart until ${when}.`;
+  el.classList.remove('hidden');
+}
+
 // Serial path replacement for logPrintToInvoice: one record_flash call writes print_logs and
 // cart_flashes and returns the print_logs id, so the customer email step works as before.
 async function recordFlashToInvoice(game, serial) {
+  showFreeSwapsUntil(null);
   lastPrintLogId = null;
   pendingCustomerEmail = null;
   emailSaveState = 'none';
@@ -1029,6 +1042,7 @@ async function recordFlashToInvoice(game, serial) {
         const row = Array.isArray(data) ? data[0] : data;
         console.log(`Logged ${row?.flash_kind} flash of ${gameTitle} on cart ${serial} for ${currentStoreEmail} (billable: ${row?.is_billable})`);
         if (seq === printLogSeq) {
+          showFreeSwapsUntil(row?.free_swaps_until, row?.flash_kind);
           lastPrintLogId = row?.print_log_id ?? null;
           if (lastPrintLogId && pendingCustomerEmail) {
             const email = pendingCustomerEmail;
@@ -1086,7 +1100,7 @@ async function prepareAndPrintGame(game) {
       console.log('Flash Output:', result.output);
       
       if (CART_SERIALS_ENABLED && currentCartSerial) await recordFlashToInvoice(game, currentCartSerial);
-      else await logPrintToInvoice(game);
+      else { showFreeSwapsUntil(null); await logPrintToInvoice(game); }
       
       setTimeout(() => {
         navigateTo('screen-success');
