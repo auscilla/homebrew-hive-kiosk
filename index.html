@@ -216,6 +216,19 @@
     </div>
   </div>
 
+  <!-- ==================== SCREEN: CART SERIAL (only when CART_SERIALS_ENABLED is on) ==================== -->
+  <div id="screen-cart-serial" class="screen hidden flex-col items-center justify-center h-full p-8 text-center bg-zinc-950">
+    <h1 class="text-xl md:text-2xl font-bold text-amber-400 mb-2 tracking-wide">TYPE THE NUMBER ON THE BACK OF YOUR CART</h1>
+    <p class="text-[10px] text-zinc-400 mb-6">Capitals and dashes don't matter.</p>
+    <div class="flex flex-col gap-3 w-full max-w-xs">
+      <input type="text" id="cart-serial-input" placeholder="CART NUMBER" autocomplete="off" autocapitalize="characters" spellcheck="false" class="w-full bg-black border border-zinc-600 rounded-lg p-3 text-sm text-white text-center uppercase tracking-widest focus:outline-none focus:border-amber-500" />
+      <p id="cart-serial-error" class="hidden text-[10px] text-rose-500 font-bold"></p>
+      <div id="cart-serial-staff" class="hidden bg-rose-950/60 border border-rose-700 rounded-lg p-3 text-xs text-rose-200 font-bold">We don't recognize that number. Please ask a staff member for help.</div>
+      <button id="btn-cart-serial-next" class="bg-emerald-600 hover:bg-emerald-500 text-white py-3 rounded-xl font-bold text-xs shadow-lg tracking-wider">NEXT</button>
+      <button id="btn-cart-serial-back" class="bg-rose-800 hover:bg-rose-700 text-white py-2.5 rounded-xl font-bold text-xs tracking-wider">GO BACK</button>
+    </div>
+  </div>
+
   <!-- ==================== SCREEN 4: PROGRESS ==================== -->
   <div id="screen-progress" class="screen hidden flex-col items-center justify-center h-full p-8 text-center bg-zinc-950 relative">
     <h1 class="text-2xl font-bold mb-8">Game Printing in Progress</h1>
@@ -240,6 +253,7 @@
     <h1 class="text-2xl md:text-3xl font-bold text-emerald-400 mb-6 tracking-wide">SUCCESS!</h1>
     <img src="assets/brand/bee-flying.png?v=20" alt="Happy Bee" class="w-20 h-20 mb-6 animate-bounce" />
     <p class="text-zinc-200 text-sm max-w-lg mb-8 leading-relaxed">Please remove your cartridge from the slot.</p>
+    <p id="success-free-swaps" class="hidden text-amber-300 text-sm max-w-lg -mt-4 mb-8 leading-relaxed font-bold"></p>
     <div class="flex flex-col gap-3 w-full max-w-xs">
       <button id="btn-success-label" class="bg-amber-500 hover:bg-amber-400 text-black py-3 rounded-xl font-bold text-xs shadow-lg tracking-wider">Get Your Label!</button>
       <button id="btn-success-home" class="bg-zinc-800 hover:bg-zinc-700 text-white py-2.5 rounded-xl font-bold text-xs border border-zinc-600">Home</button>
@@ -377,6 +391,6 @@
   </div>
 
   <!-- Cache busted JS link -->
-  <script src="app.js?v=25"></script>
+  <script src="app.js?v=28"></script>
 </body>
 </html>
