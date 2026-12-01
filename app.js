@@ -29,13 +29,15 @@ let printLogSeq = 0;              // bumps per print and on return home, so a la
 const PRINT_LOG_WAIT_MS = 3000;   // longest the success screen waits on Supabase after a good flash
 const FLASH_CLIENT_TIMEOUT_MS = 155000; // a bit longer than the bridge's 150 s FlashGBX timeout (4 MB ROMs)
 
-// CART SERIALS (feature flag, OFF by default). When on, the customer types the serial on the
-// back of the cart before flashing, and billing goes through record_flash: the cart's first flash
-// is the sale (one print_logs row), and re-flashes for 30 days after it are free swaps (no
-// print_logs row). The success screen shows the free-swap deadline. Staff turn it on for testing with
-// localStorage.setItem('kiosk_cart_serials', 'on') and off with removeItem. Needs the
-// cart_serials SQL (carts, cart_flashes, check_cart, record_flash) applied first: live as sticker_v4_minimal + cart_serials_v5 (Nov 30).
-const CART_SERIALS_ENABLED = localStorage.getItem('kiosk_cart_serials') === 'on';
+// CART SERIALS (ON by default since Nov 30, Aaron's go). The customer types the number on the back
+// of the cart before flashing, and billing goes through record_flash: the cart's first flash is the
+// sale (one print_logs row), and re-flashes for 30 days after it are free swaps (no print_logs row).
+// The success screen shows the free-swap deadline. Aaron's admin/test code is checked server-side
+// (check_cart is_admin; never in this file): it passes this screen for any game, and record_flash logs
+// nothing for it (no print_logs row, so no invoice and no buyer email). Staff can turn the screen off
+// on one kiosk with localStorage.setItem('kiosk_cart_serials', 'off') (removeItem turns it back on).
+// Live SQL: sticker_v4_minimal + cart_serials_v5 + cart_admin_code (Nov 30).
+const CART_SERIALS_ENABLED = localStorage.getItem('kiosk_cart_serials') !== 'off';
 const CART_SERIAL_MAX_MISSES = 3;
 let currentCartSerial = null;     // normalized serial checked for this print
 let cartSerialMisses = 0;
