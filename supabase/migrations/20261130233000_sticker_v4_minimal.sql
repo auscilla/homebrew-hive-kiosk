@@ -1,25 +1,13 @@
--- 001 cart serials (v2, with Aaron's re-flash rules): the number on the back of each Hive cart.
--- NOT APPLIED. Ship order: this migration, seed carts, sticker.html, then the kiosk (flag on after seeding).
---
--- * public.normalize_cart_serial(text): uppercase, keep only A-Z and 0-9 (same rule as the kiosk and sticker.html).
--- * public.carts: the official list of cart numbers. Ships EMPTY; seeded later from Aaron's list.
--- * public.cart_windows: one row per paid sale of a cart. Opened by the cart's first flash (or, per the current
---   default until Aaron decides, by the first flash after a window ended). Free swaps run through exchange_until =
---   Eastern date of that first flash + 30 days (Aaron, Nov 30: a Nov 30 flash gives "Free game swaps until
---   Dec 30, 2026"); the deadline day itself is still free, and the window ends at midnight Eastern after it (ends_at).
--- * public.cart_flashes: every flash, tied to its window and to the window's ONE print_logs row.
--- * record_flash: the FIRST flash of a window inserts print_logs exactly like the kiosk does today (so the invoice
---   webhook and Hive print alert fire once per sale, unchanged). Swaps inside the window insert NO print_logs row,
---   so they never bill or alert as a sale; they return the window's print_log_id so the kiosk email step still
---   attaches to the original sale.
--- * Developer payout: the game on the cart when the window ends (= the window's last flash, since no flash can land
---   in an ended window). public.cart_payouts_due lists ended, unsettled windows with their final game, computed
---   live, so no scheduler is needed; public.finalize_cart_windows() (service_role/postgres only) snapshots the final
---   game and marks them settled, once.
--- * Sticker page: route 'cart' matches the cart's current window and reuses the one-claim-per-print rule;
---   sticker_check also returns free_swaps_until.
--- Security: new tables have RLS on, no policies, no anon/authenticated grants; functions SECURITY DEFINER with
--- search_path ''. The payout view is security_invoker and not granted to anon/authenticated.
+-- GUARD version: sticker_submit rejects route 'cart' (no row) until the bundle ships.
+-- sticker.html v4 backend (MINIMAL subset of 20261130230000_cart_serials-v4.sql). Only what the live sticker page calls.
+-- * public.normalize_cart_serial(text): same definition and grants as the bundle (create or replace, so the bundle re-runs cleanly).
+-- * sticker_claims.cart_number (nullable) + route check gains 'cart' and 'forgot'.
+-- * sticker_admin.find_match / public.sticker_check / public.sticker_submit: new trailing p_cart_number; routes 'cart' and 'forgot'.
+--   Route 'cart' returns no_match until public.carts and public.cart_flashes exist (to_regclass guard), so no cart tables are
+--   created here. sticker_check only reads public.cart_windows on a cart match, which cannot happen before the bundle ships.
+-- NOT included (kiosk / bundle only): carts, cart_windows, cart_flashes, check_cart, record_flash, finalize_cart_windows,
+--   cart_payouts_due. The full bundle later drops and recreates these three functions without the guard.
+-- Security: no new tables, policies or wide grants; functions stay SECURITY DEFINER with search_path ''; grants match today's.
 
 create or replace function public.normalize_cart_serial(p text)
 returns text
@@ -29,177 +17,13 @@ set search_path to ''
 as $$
   select nullif(upper(regexp_replace(coalesce(p, ''), '[^A-Za-z0-9]', '', 'g')), '')
 $$;
-
-create table if not exists public.carts (
-  serial      text primary key check (serial = public.normalize_cart_serial(serial) and length(serial) <= 32),
-  created_at  timestamptz not null default now(),
-  note        text
-);
-alter table public.carts enable row level security;
-revoke all on table public.carts from anon, authenticated;
-comment on table public.carts is 'Official Hive cart numbers (back-of-cart sticker). Only these pass check_cart. Seed from Aaron''s list.';
-
-create table if not exists public.cart_windows (
-  id                 bigint generated always as identity primary key,
-  serial             text not null references public.carts(serial) on update cascade,
-  window_no          int not null,
-  opened_at          timestamptz not null default now(),
-  exchange_until     date not null,          -- last free-swap day (Eastern), shown to buyers
-  ends_at            timestamptz not null,   -- midnight Eastern after exchange_until
-  print_log_id       bigint references public.print_logs(id) on delete set null,  -- the one sale row
-  store_email        text not null,
-  payout_status      text not null default 'open' check (payout_status in ('open','settled')),
-  final_game_id      text,
-  final_game_title   text,
-  settled_at         timestamptz,
-  unique (serial, window_no)
-);
-alter table public.cart_windows enable row level security;
-revoke all on table public.cart_windows from anon, authenticated;
-create index if not exists cart_windows_serial_idx on public.cart_windows (serial, window_no desc);
-create index if not exists cart_windows_print_log_idx on public.cart_windows (print_log_id);
-create index if not exists cart_windows_open_idx on public.cart_windows (ends_at) where payout_status = 'open';
-
-create table if not exists public.cart_flashes (
-  id            bigint generated always as identity primary key,
-  created_at    timestamptz not null default now(),
-  serial        text not null references public.carts(serial) on update cascade,
-  window_id     bigint not null references public.cart_windows(id),
-  game_id       text not null,
-  game_title    text not null,
-  store_email   text not null,
-  print_log_id  bigint references public.print_logs(id) on delete set null,
-  flash_kind    text not null check (flash_kind in ('sale','swap','same_game')),
-  is_billable   boolean not null default false
-);
-alter table public.cart_flashes enable row level security;
-revoke all on table public.cart_flashes from anon, authenticated;
-create index if not exists cart_flashes_serial_created_idx on public.cart_flashes (serial, created_at desc);
-create index if not exists cart_flashes_window_idx on public.cart_flashes (window_id, created_at desc);
-create index if not exists cart_flashes_print_log_idx on public.cart_flashes (print_log_id);
-
--- Seed template (run later with Aaron's official list):
--- insert into public.carts (serial)
--- select public.normalize_cart_serial(s) from unnest(array['HIVE-0001','HIVE-0002']) as s
--- on conflict do nothing;
-
-drop function if exists public.check_cart(text, text);
-create function public.check_cart(p_serial text, p_game_id text default null)
-returns table (known boolean, flash_count int, free_swaps_until date)
-language sql
-stable security definer
-set search_path to ''
-as $$
-  select exists (select 1 from public.carts c where c.serial = public.normalize_cart_serial(p_serial)),
-         (select count(*)::int from public.cart_flashes f where f.serial = public.normalize_cart_serial(p_serial)),
-         (select w.exchange_until from public.cart_windows w
-           where w.serial = public.normalize_cart_serial(p_serial) and w.ends_at > now()
-           order by w.window_no desc limit 1)
-$$;
-
-drop function if exists public.record_flash(text, text, text);
-create function public.record_flash(p_serial text, p_game_id text, p_store_email text)
-returns table (print_log_id bigint, flash_kind text, is_billable boolean, free_swaps_until date)
-language plpgsql
-security definer
-set search_path to ''
-as $function$
-declare v_serial text; v_title text; v_win public.cart_windows%rowtype; v_last text; v_kind text;
-        v_id bigint; v_day date;
-begin
-  v_serial := public.normalize_cart_serial(p_serial);
-  if v_serial is null or not exists (select 1 from public.carts c where c.serial = v_serial) then
-    raise exception 'unknown cart' using errcode = '22023';
-  end if;
-  if coalesce(btrim(p_store_email), '') = '' or length(p_store_email) > 254 then
-    raise exception 'missing store' using errcode = '22023';
-  end if;
-  select g.title into v_title from public.games g where g.id = p_game_id;
-  if v_title is null then
-    raise exception 'unknown game' using errcode = '22023';
-  end if;
-
-  perform pg_advisory_xact_lock(hashtext('record_flash:' || v_serial));
-
-  -- the cart's current window, if it is still inside its free-swap period
-  select * into v_win from public.cart_windows w
-   where w.serial = v_serial and w.ends_at > now()
-   order by w.window_no desc limit 1;
-
-  if v_win.id is null then
-    -- a sale: first flash ever, or (proposed rule) the first flash after the last window ended
-    insert into public.print_logs (store_email, game_title)
-    values (p_store_email, v_title)
-    returning id into v_id;
-    v_day := (now() at time zone 'America/New_York')::date;
-    insert into public.cart_windows (serial, window_no, opened_at, exchange_until, ends_at, print_log_id, store_email)
-    values (v_serial,
-            coalesce((select max(w.window_no) from public.cart_windows w where w.serial = v_serial), 0) + 1,
-            now(), v_day + 30, ((v_day + 31)::timestamp at time zone 'America/New_York'), v_id, p_store_email)
-    returning * into v_win;
-    v_kind := 'sale';
-  else
-    -- a free swap inside the window: no print_logs row, so no invoice line and no Hive print alert
-    select f.game_id into v_last from public.cart_flashes f
-     where f.window_id = v_win.id order by f.created_at desc, f.id desc limit 1;
-    v_kind := case when v_last = p_game_id then 'same_game' else 'swap' end;
-    v_id := v_win.print_log_id;
-  end if;
-
-  insert into public.cart_flashes (serial, window_id, game_id, game_title, store_email, print_log_id, flash_kind, is_billable)
-  values (v_serial, v_win.id, p_game_id, v_title, p_store_email, v_id, v_kind, v_kind = 'sale');
-
-  return query select v_id, v_kind, v_kind = 'sale', v_win.exchange_until;
-end $function$;
-
--- Ended, not-yet-settled windows and the game that earns the payout (the window's last flash).
-create or replace view public.cart_payouts_due with (security_invoker = true) as
-select w.id as window_id, w.serial, w.window_no, w.store_email, w.print_log_id, w.opened_at, w.exchange_until, w.ends_at,
-       lf.game_id as final_game_id, lf.game_title as final_game_title,
-       (select count(*) from public.cart_flashes f where f.window_id = w.id) as flashes_in_window
-  from public.cart_windows w
-  cross join lateral (select f.game_id, f.game_title from public.cart_flashes f
-                       where f.window_id = w.id order by f.created_at desc, f.id desc limit 1) lf
- where w.payout_status = 'open' and w.ends_at <= now();
-revoke all on public.cart_payouts_due from anon, authenticated;
-
--- Settle ended windows once: snapshot the final game and mark settled. Not callable by the public key.
-create or replace function public.finalize_cart_windows(p_as_of timestamptz default now())
-returns table (window_id bigint, serial text, final_game_id text, final_game_title text, store_email text, print_log_id bigint)
-language plpgsql
-security definer
-set search_path to ''
-as $function$
-begin
-  return query
-  with due as (
-    select w.id, lf.game_id, lf.game_title
-      from public.cart_windows w
-      cross join lateral (select f.game_id, f.game_title from public.cart_flashes f
-                           where f.window_id = w.id order by f.created_at desc, f.id desc limit 1) lf
-     where w.payout_status = 'open' and w.ends_at <= p_as_of
-     for update of w
-  )
-  update public.cart_windows w
-     set payout_status = 'settled', final_game_id = due.game_id, final_game_title = due.game_title, settled_at = now()
-    from due
-   where w.id = due.id
-  returning w.id, w.serial, w.final_game_id, w.final_game_title, w.store_email, w.print_log_id;
-end $function$;
-
 revoke all on function public.normalize_cart_serial(text) from public;
-revoke all on function public.check_cart(text, text) from public;
-revoke all on function public.record_flash(text, text, text) from public;
-revoke all on function public.finalize_cart_windows(timestamptz) from public, anon, authenticated;
 grant execute on function public.normalize_cart_serial(text) to anon, authenticated, service_role;
-grant execute on function public.check_cart(text, text) to anon, authenticated, service_role;
-grant execute on function public.record_flash(text, text, text) to anon, authenticated, service_role;
-grant execute on function public.finalize_cart_windows(timestamptz) to service_role;
 
 alter table public.sticker_claims add column if not exists cart_number text;
 alter table public.sticker_claims drop constraint if exists sticker_claims_route_check;
 alter table public.sticker_claims add constraint sticker_claims_route_check
-  check (route = any (array['shop'::text, 'email'::text, 'cart'::text]));
+  check (route = any (array['shop'::text, 'email'::text, 'cart'::text, 'forgot'::text]));
 
 -- Signatures change (new trailing p_cart_number), so drop the old ones first.
 drop function if exists public.sticker_check(text, text, text, date, text);
@@ -265,8 +89,36 @@ begin
       result := 'already_claimed';
     end if;
 
+  elsif p_route = 'forgot' then
+    -- v4 "I forgot my code": game + one of the listed stores + the email typed at the kiosk.
+    -- Game + store alone can match many carts, so the kiosk email is required to narrow it to the buyer.
+    if p_shop_key is null or p_game is null or p_kiosk_email is null or btrim(p_kiosk_email) = '' then return; end if;
+    select s.store_email, s.display_name into v_store, shop_name
+      from public.sticker_shops s where s.shop_key = p_shop_key and s.active;
+    if v_store is null then return; end if;
+    -- newest unclaimed print of that game, at that store, for that email
+    select pl.id, pl.game_title into print_log_id, game_title
+      from public.print_logs pl
+     where lower(btrim(pl.game_title)) = lower(btrim(p_game))
+       and lower(pl.store_email) = lower(v_store)
+       and lower(pl.customer_email) = lower(btrim(p_kiosk_email))
+       and not exists (select 1 from public.sticker_claims c
+                        where c.print_log_id = pl.id and c.status <> 'Declined')
+     order by pl.created_at desc
+     limit 1;
+    if print_log_id is not null then result := 'match'; return; end if;
+    if exists (select 1 from public.print_logs pl
+                where lower(btrim(pl.game_title)) = lower(btrim(p_game))
+                  and lower(pl.store_email) = lower(v_store)
+                  and lower(pl.customer_email) = lower(btrim(p_kiosk_email))) then
+      result := 'already_claimed';
+    end if;
+
   elsif p_route = 'cart' then
     v_cart := public.normalize_cart_serial(p_cart_number);
+    -- Cart tables ship later with the full cart_serials bundle. Until then every code is no_match
+    -- (plpgsql only resolves the statements below when they run, so they are never reached).
+    if to_regclass('public.carts') is null or to_regclass('public.cart_flashes') is null then return; end if;
     if v_cart is null or not exists (select 1 from public.carts c where c.serial = v_cart) then return; end if;
     -- the print from the cart's most recent flash (a re-flash with another game is a new print)
     select pl.id, f.game_title, s.display_name into print_log_id, game_title, shop_name
@@ -327,11 +179,16 @@ begin
   end if;
 
   v_cart := public.normalize_cart_serial(p_cart_number);
+  if p_route = 'cart' then return json_build_object('ok', false, 'status', 'invalid'); end if; -- no cart claims until the cart_serials bundle ships
 
   -- basic validation (the page checks too)
   v_state := upper(btrim(coalesce(p_state,'')));
-  if coalesce(p_route,'') not in ('shop','email','cart')
+  if coalesce(p_route,'') not in ('shop','email','cart','forgot')
      or (p_route = 'cart' and (v_cart is null or length(p_cart_number) > 40))
+     or (p_route = 'forgot' and (coalesce(btrim(p_game),'') = '' or length(p_game) > 200
+                                 or coalesce(btrim(p_shop_key),'') = '' or length(p_shop_key) > 100
+                                 or coalesce(btrim(p_kiosk_email),'') !~* '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+                                 or length(p_kiosk_email) > 200))
      or coalesce(btrim(p_name),'') = '' or length(p_name) > 120
      or coalesce(btrim(p_email),'') !~* '^[^@\s]+@[^@\s]+\.[^@\s]+$' or length(p_email) > 200
      or coalesce(btrim(p_street),'') = '' or length(p_street) > 200

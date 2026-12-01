@@ -34,7 +34,7 @@ const FLASH_CLIENT_TIMEOUT_MS = 155000; // a bit longer than the bridge's 150 s 
 // is the sale (one print_logs row), and re-flashes for 30 days after it are free swaps (no
 // print_logs row). The success screen shows the free-swap deadline. Staff turn it on for testing with
 // localStorage.setItem('kiosk_cart_serials', 'on') and off with removeItem. Needs the
-// 001-cart-serials SQL (carts, cart_flashes, check_cart, record_flash) applied first.
+// cart_serials SQL (carts, cart_flashes, check_cart, record_flash) applied first: live as sticker_v4_minimal + cart_serials_v5 (Nov 30).
 const CART_SERIALS_ENABLED = localStorage.getItem('kiosk_cart_serials') === 'on';
 const CART_SERIAL_MAX_MISSES = 3;
 let currentCartSerial = null;     // normalized serial checked for this print
