@@ -89,7 +89,7 @@ async function loadGamesFromSupabase() {
     return;
   }
 
-  GAMES_DATA = data.map(game => {
+  GAMES_DATA = data.filter(game => game.id !== 'capybara-village').map(game => {
     const rawImageUrl = game.image_url || game.cover_url || game.cartridge_image_url || '';
     const imageUrl = formatImageUrl(rawImageUrl);
 
