@@ -128,6 +128,7 @@ async function loadGamesFromSupabase() {
 }
 
 function navigateTo(screenId) {
+  if (screenId !== 'screen-progress') progressTween.stop(); // no frame loop left running off the progress screen
   if (screenId === 'screen-landing') {
     logoutUser();
     currentCartSerial = null;
@@ -1064,6 +1065,110 @@ async function recordFlashToInvoice(game, serial) {
   await Promise.race([rpcDone, new Promise((resolve) => setTimeout(resolve, PRINT_LOG_WAIT_MS))]);
 }
 
+/* ==================== CART-WRITE PROGRESS BAR (smooth) ==================== */
+// The bridge answers /flash with ONE reply when the whole write is done: it sends no progress
+// messages while it writes. So the only real milestones are the ones prepareAndPrintGame already
+// had: 10 (starting), 40 (request sent), 80 (reply received), 100 (success). Setting the width
+// straight to those made the bar jump and then sit at 40% for the whole write (up to ~150 s).
+// This tween only changes how the bar MOVES. The look (DOM, classes, honey image, size) is untouched.
+//  - While the write runs (latest real milestone 40, next expected 80) the bar creeps almost
+//    linearly from 40% to 78% over WRITE_MAX_S (150 s = the bridge's own FlashGBX timeout, the
+//    longest a write can take), about 1.1 px/s on the 436 px honey bar. After that it eases toward
+//    79.6%, a cap it never reaches, so it never gets to 80% before the reply really arrives.
+//      t <= WRITE_MAX_S: 40 + 38 * t / WRITE_MAX_S
+//      t >  WRITE_MAX_S: 78 + 1.6 * (1 - exp(-(t - WRITE_MAX_S) / 6.3))   (same speed at the join)
+//  - Reply received -> eases to 80. Success -> quick ease to a full 100%. Nothing else reaches 100.
+//  - Error / leaving the progress screen -> the frame loop is cancelled and the bar stays frozen.
+const progressTween = (() => {
+  const FOLLOW_TAU_S = 0.35;  // how quickly the shown width follows its target
+  const FINISH_TAU_S = 0.08;  // quick ease to 100% on the completion event
+  const WRITE_MAX_S = 150;    // longest a write can run: the bridge's FlashGBX timeout (the client waits 155 s)
+  const LINEAR_END = 0.95;    // linear creep covers 95% of the gap (40 -> 78) by WRITE_MAX_S
+  const CAP = 0.99;           // after WRITE_MAX_S it only eases toward 99% of the gap (79.6), never reaching it
+  let raf = 0;
+  let bar = null;
+  let shown = 0;       // width currently shown, in %
+  let floor = 0;       // latest real milestone, in %
+  let ceil = 0;        // next expected milestone, in % (never reached until it really happens)
+  let stageStart = 0;  // performance.now() when the latest milestone arrived
+  let lastFrame = 0;
+  let finishing = false;
+
+  function paint() {
+    if (bar) bar.style.width = `${shown.toFixed(3)}%`;
+  }
+
+  function targetAt(now) {
+    if (finishing) return 100;
+    const gap = ceil - floor;
+    if (gap <= 0) return floor;
+    const t = Math.max(0, now - stageStart) / 1000;
+    if (t <= WRITE_MAX_S) return floor + gap * LINEAR_END * (t / WRITE_MAX_S);
+    // Past the longest possible write: same speed as the linear part at the join, then slowing toward the cap.
+    const room = gap * (CAP - LINEAR_END);
+    const tau = room / (gap * LINEAR_END / WRITE_MAX_S); // = 6.3 s for these numbers
+    return floor + gap * LINEAR_END + room * (1 - Math.exp(-(t - WRITE_MAX_S) / tau));
+  }
+
+  function frame(now) {
+    raf = 0;
+    if (!bar) return;
+    const dt = Math.min(Math.max((now - lastFrame) / 1000, 0), 0.1);
+    lastFrame = now;
+    const target = targetAt(now);
+    if (target > shown) {
+      shown += (target - shown) * (1 - Math.exp(-dt / (finishing ? FINISH_TAU_S : FOLLOW_TAU_S)));
+    }
+    if (finishing && 100 - shown < 0.05) {
+      shown = 100;
+      paint();
+      return; // done: the loop ends by itself
+    }
+    paint();
+    raf = requestAnimationFrame(frame);
+  }
+
+  function ensureLoop() {
+    if (!raf && bar) {
+      lastFrame = performance.now();
+      raf = requestAnimationFrame(frame);
+    }
+  }
+
+  return {
+    // New write: always cancel any earlier loop first, so a second write never runs two loops.
+    start() {
+      this.stop();
+      bar = document.getElementById('progress-bar');
+      if (!bar) return;
+      bar.style.transition = 'none'; // the CSS width transition would fight the tween
+      shown = 0; floor = 0; ceil = 0; finishing = false;
+      stageStart = performance.now();
+      paint();
+      ensureLoop();
+    },
+    // A real milestone arrived. `next` is the next expected milestone (defaults to this one).
+    milestone(pct, next = pct) {
+      if (!bar || finishing) return;
+      floor = Math.max(floor, pct);
+      ceil = Math.max(floor, next);
+      stageStart = performance.now();
+      ensureLoop();
+    },
+    // The write really completed: quick ease to 100%.
+    complete() {
+      if (!bar) return;
+      finishing = true;
+      ensureLoop();
+    },
+    // Error, or the screen was left: cancel the loop and freeze the bar where it is.
+    stop() {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  };
+})();
+
 async function prepareAndPrintGame(game) {
   labelEmailSubmitted = false;
   if (!game?.rom_url) {
@@ -1074,8 +1179,8 @@ async function prepareAndPrintGame(game) {
     return;
   }
 
-  const progressBar = document.getElementById('progress-bar');
-  if (progressBar) progressBar.style.width = '10%';
+  progressTween.start();
+  progressTween.milestone(10, 40);
 
   // Client timeout (slightly over the bridge's own): guarantees the UI never hangs indefinitely
   const controller = new AbortController();
@@ -1083,7 +1188,7 @@ async function prepareAndPrintGame(game) {
 
   try {
     console.log(`Sending flash request for ${game.title || game.name}...`);
-    if (progressBar) progressBar.style.width = '40%';
+    progressTween.milestone(40, 80); // request sent; the write runs until the reply, so creep toward 80
 
     const response = await fetch('http://127.0.0.1:5001/flash', {
       method: 'POST',
@@ -1094,11 +1199,11 @@ async function prepareAndPrintGame(game) {
 
     clearTimeout(timeoutId);
 
-    if (progressBar) progressBar.style.width = '80%';
+    progressTween.milestone(80, 80); // reply received
     const result = await response.json();
 
     if (response.ok && result.status === 'success') {
-      if (progressBar) progressBar.style.width = '100%';
+      progressTween.complete(); // the only path to 100%
       console.log('Flash Output:', result.output);
       
       if (CART_SERIALS_ENABLED && currentCartSerial) await recordFlashToInvoice(game, currentCartSerial);
@@ -1110,11 +1215,13 @@ async function prepareAndPrintGame(game) {
 
     } else {
       console.error('Flashing failed:', result.message || result.error);
+      progressTween.stop(); // freeze the bar; the existing error screen follows
       handleHardwareError(result);
     }
 
   } catch (err) {
     clearTimeout(timeoutId);
+    progressTween.stop(); // freeze the bar; the existing error screen follows
     console.error('Network or hardware error during flash:', err);
 
     if (err.name === 'AbortError') {
