@@ -89,7 +89,7 @@ async function loadGamesFromSupabase() {
     return;
   }
 
-  GAMES_DATA = data.filter(game => !['capybara-village','akumanor-gaiden-dx','gb-corp','doomslinger-dungeon'].includes(game.id)).map(game => {
+  GAMES_DATA = data.filter(game => !['capybara-village','akumanor-gaiden-dx','gb-corp','doomslinger-dungeon','the-boy-i-hated'].includes(game.id)).map(game => {
     const rawImageUrl = game.image_url || game.cover_url || game.cartridge_image_url || '';
     const imageUrl = formatImageUrl(rawImageUrl);
 
