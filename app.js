@@ -10,6 +10,27 @@ const RUNNING_APP_VERSION = (() => {
 })();
 
 let GAMES_DATA = [];
+
+// Tap tracking (fire-and-forget): never awaited, never throws, ~2s timeout, errors swallowed.
+function logKioskEvent(eventType, gameId) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => { try { controller.abort(); } catch (e) {} }, 2000);
+    fetch(SUPABASE_URL + '/rest/v1/rpc/log_kiosk_event', {
+      method: 'POST',
+      headers: {
+        'apikey': SUPABASE_KEY,
+        'Authorization': 'Bearer ' + SUPABASE_KEY,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ p_event_type: eventType, p_game_id: gameId == null ? null : String(gameId) }),
+      keepalive: true,
+      signal: controller.signal
+    }).then(() => {}, () => {}).then(() => clearTimeout(timer));
+  } catch (e) {
+    // never let tap logging affect the kiosk
+  }
+}
 let currentUser = null; // Gamer session
 const DEFAULT_STORE_EMAIL = 'aaron@uscilla.com';
 let currentStoreEmail = localStorage.getItem('kiosk_store_email') || DEFAULT_STORE_EMAIL;
@@ -275,6 +296,7 @@ function openCheckout(gameId) {
   const selectedGame = GAMES_DATA.find(g => g.id === gameId);
   if (!selectedGame) return;
 
+  logKioskEvent('game_tap', selectedGame.id);
   selectedGameForWishlist = selectedGame;
   document.getElementById('detail-title').innerText = selectedGame.title || selectedGame.name;
   document.getElementById('detail-price').innerText = `Price: ${selectedGame.price || '$0.00'}`;
@@ -1509,6 +1531,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-page-next')?.addEventListener('click', () => changePage(1));
 
   document.getElementById('screen-landing')?.addEventListener('click', () => {
+    logKioskEvent('home_tap');
     navigateTo('screen-browse');
   });
 
