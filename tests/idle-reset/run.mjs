@@ -19,6 +19,7 @@ const RUN_BASELINE = process.argv.includes('--baseline');
 const ROOT = RUN_BASELINE ? BASELINE_DIR : APP_DIR;
 const VIEWPORT = { width: 1024, height: 600 };
 const IDLE_MS = 3 * 60 * 1000;
+const VIDEO_IDLE_MS = 10 * 60 * 1000;
 const CHROME = process.env.CHROME_PATH || '/usr/bin/google-chrome';
 
 const MIME = {
@@ -158,6 +159,16 @@ async function installNetworkMock(page, bag) {
       return route.fulfill({ status: 204, body: '' });
     }
 
+    // Keep the iframe present without letting the live YouTube player run timers
+    // that disturb Playwright's fake clock. Idle logic only checks iframe visibility.
+    if (url.includes('youtube.com') || url.includes('youtube-nocookie.com') || url.includes('youtu.be')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><title>preview</title><p>preview</p>'
+      });
+    }
+
     return route.continue();
   });
 }
@@ -274,6 +285,57 @@ async function hideEl(page, id) {
   }, id);
 }
 
+async function previewStopped(page) {
+  return page.evaluate(() => {
+    const iframe = document.getElementById('preview-iframe');
+    const video = document.getElementById('preview-video');
+    const iframeSrc = (iframe && iframe.getAttribute('src')) || '';
+    return {
+      iframeHidden: !iframe || iframe.classList.contains('hidden'),
+      iframeCleared: !iframeSrc || iframeSrc === 'about:blank',
+      videoHidden: !video || video.classList.contains('hidden'),
+      videoPaused: !video || video.paused !== false
+    };
+  });
+}
+
+async function leaveGuardState(page) {
+  return page.evaluate(() => {
+    const modal = document.getElementById('modal-leave-guard');
+    const screen = document.querySelector('.screen.active');
+    return {
+      screen: screen ? screen.id : '',
+      hidden: !modal || modal.classList.contains('hidden'),
+      display: modal ? modal.style.display : '',
+      count: (document.getElementById('leave-guard-count') || {}).textContent || ''
+    };
+  });
+}
+
+async function runLeaveGuardTitleFlow(page, useClock) {
+  await openBrowse(page);
+  await openDetail(page, 'game-1');
+  await page.click('#preview-title-guard');
+  const shown = await leaveGuardState(page);
+  if (useClock) await advance(page, 5000);
+  else await page.waitForTimeout(5200);
+  const after = await leaveGuardState(page);
+  return { shown, after };
+}
+
+async function runLeaveGuardPlayBlurFlow(page, useClock) {
+  await openBrowse(page);
+  await openDetail(page, 'game-1');
+  await page.evaluate(() => {
+    const iframe = document.getElementById('preview-iframe');
+    if (iframe) iframe.focus();
+    window.dispatchEvent(new Event('blur'));
+  });
+  if (useClock) await advance(page, 1200);
+  else await page.waitForTimeout(1200);
+  return leaveGuardState(page);
+}
+
 function unexpectedConsole(entries) {
   return entries.filter((e) => {
     const t = e.text || '';
@@ -356,9 +418,9 @@ async function runChanged(browser, origin) {
     await spyHome(page);
     await openBrowse(page);
     const tapsBefore = bag.tapLogs.length;
-    await advance(page, IDLE_MS - 1000);
+    await advance(page, IDLE_MS - 5000);
     const mid = await activeScreen(page);
-    await advance(page, 2000);
+    await advance(page, 8000);
     const end = await activeScreen(page);
     const tapsAfter = bag.tapLogs.length;
     const calls = await homeCalls(page);
@@ -378,7 +440,117 @@ async function runChanged(browser, origin) {
     const videoHidden = await page.evaluate(() => document.getElementById('preview-video').classList.contains('hidden'));
     await advance(page, IDLE_MS + 1000);
     const end = await activeScreen(page);
-    record('idle reset from detail (no preview open)', iframeHidden && videoHidden && end === 'screen-landing', `iframeHidden=${iframeHidden} videoHidden=${videoHidden} end=${end}`);
+    record('idle reset from detail (no preview) at 3 minutes', iframeHidden && videoHidden && end === 'screen-landing', `iframeHidden=${iframeHidden} videoHidden=${videoHidden} end=${end}`);
+    await context.close();
+  }
+
+  // --- 10-minute reset on YouTube and MP4 detail pages ---
+  for (const videoCase of [
+    { id: 'game-1', name: 'YouTube' },
+    { id: 'game-mp4', name: 'MP4' }
+  ]) {
+    const bag = { console: [], pageErrors: [], writes: [], blockedWrites: [], tapLogs: [] };
+    const { context, page } = await newPage(browser, origin, bag, { clock: true });
+    await spyHome(page);
+    await openBrowse(page);
+    await openDetail(page, videoCase.id);
+    await advance(page, IDLE_MS + 2000);
+    const atThree = await activeScreen(page);
+    await advance(page, VIDEO_IDLE_MS - IDLE_MS - 12000);
+    const beforeTen = await activeScreen(page);
+    await advance(page, 15000);
+    const end = await activeScreen(page);
+    const stopped = await previewStopped(page);
+    const previewOk = videoCase.name === 'YouTube'
+      ? stopped.iframeHidden && stopped.iframeCleared
+      : stopped.videoHidden && stopped.videoPaused;
+    record(
+      '10-minute reset on ' + videoCase.name + ' detail with preview stopped',
+      atThree === 'modal-checkout' && beforeTen === 'modal-checkout' && end === 'screen-landing' && previewOk,
+      `atThree=${atThree} beforeTen=${beforeTen} end=${end} stopped=${JSON.stringify(stopped)}`
+    );
+    await context.close();
+  }
+
+  // --- tap restarts the full 10 minutes on a video page ---
+  {
+    const bag = { console: [], pageErrors: [], writes: [], blockedWrites: [], tapLogs: [] };
+    const { context, page } = await newPage(browser, origin, bag, { clock: true });
+    await openBrowse(page);
+    await openDetail(page, 'game-1');
+    await advance(page, VIDEO_IDLE_MS - 8000);
+    await page.click('#detail-title');
+    await advance(page, VIDEO_IDLE_MS - 5000);
+    const still = await activeScreen(page);
+    await advance(page, 8000);
+    const end = await activeScreen(page);
+    record('tap restarts the full 10-minute video timer', still === 'modal-checkout' && end === 'screen-landing', `still=${still} end=${end}`);
+    await context.close();
+  }
+
+  // --- leftover preview state must not make the list a 10-minute page ---
+  {
+    const bag = { console: [], pageErrors: [], writes: [], blockedWrites: [], tapLogs: [] };
+    const { context, page } = await newPage(browser, origin, bag, { clock: true });
+    await openBrowse(page);
+    await openDetail(page, 'game-1');
+    await page.evaluate(() => { window.navigateTo('screen-browse'); });
+    await page.waitForSelector('#screen-browse.active');
+    await advance(page, IDLE_MS + 1500);
+    const end = await activeScreen(page);
+    record('leftover preview state does not keep the list on a 10-minute timer', end === 'screen-landing', 'end=' + end);
+    await context.close();
+  }
+
+  // --- screen change without input must not carry stale time ---
+  {
+    const bag = { console: [], pageErrors: [], writes: [], blockedWrites: [], tapLogs: [] };
+    const { context, page } = await newPage(browser, origin, bag, { clock: true });
+    await spyHome(page);
+    await openBrowse(page);
+    await page.evaluate(() => { window.openCheckout('game-1'); });
+    await page.waitForSelector('#modal-checkout.active');
+    await advance(page, IDLE_MS + 60 * 1000);
+    const stillDetail = await activeScreen(page);
+    await page.evaluate(() => { window.navigateTo('screen-browse'); });
+    await advance(page, 500);
+    const justAfter = await activeScreen(page);
+    const calls = await homeCalls(page);
+    await advance(page, IDLE_MS - 8000);
+    const beforeListReset = await activeScreen(page);
+    await advance(page, 12000);
+    const afterListReset = await activeScreen(page);
+    record(
+      'video page to list after more than 3 minutes does not reset instantly',
+      stillDetail === 'modal-checkout' && justAfter === 'screen-browse' && calls === 0 && beforeListReset === 'screen-browse' && afterListReset === 'screen-landing',
+      `stillDetail=${stillDetail} justAfter=${justAfter} calls=${calls} before=${beforeListReset} after=${afterListReset}`
+    );
+    await context.close();
+  }
+
+  // --- YouTube first tap counted via iframe focus + window blur ---
+  {
+    const bag = { console: [], pageErrors: [], writes: [], blockedWrites: [], tapLogs: [] };
+    const { context, page } = await newPage(browser, origin, bag, { clock: true });
+    await openBrowse(page);
+    await openDetail(page, 'game-1');
+    await advance(page, VIDEO_IDLE_MS - 8000);
+    const focusBefore = await page.evaluate(() => document.activeElement && document.activeElement.id);
+    await page.evaluate(() => {
+      const iframe = document.getElementById('preview-iframe');
+      if (iframe) iframe.focus();
+      window.dispatchEvent(new Event('blur'));
+    });
+    const focusAfter = await page.evaluate(() => document.activeElement && document.activeElement.id);
+    await advance(page, VIDEO_IDLE_MS - 5000);
+    const still = await activeScreen(page);
+    await advance(page, 8000);
+    const end = await activeScreen(page);
+    record(
+      'YouTube iframe tap counted without moving focus away',
+      still === 'modal-checkout' && end === 'screen-landing' && focusAfter === 'preview-iframe',
+      `still=${still} end=${end} focusBefore=${focusBefore} focusAfter=${focusAfter}`
+    );
     await context.close();
   }
 
@@ -392,9 +564,9 @@ async function runChanged(browser, origin) {
     await page.mouse.click(20, 20); // hits browse chrome area; still a pointer/click
     // Safer explicit restart: click a category that stays on browse
     await page.click('button[data-category="rpgs"]');
-    await advance(page, IDLE_MS - 1000);
+    await advance(page, IDLE_MS - 5000);
     const still = await activeScreen(page);
-    await advance(page, 2000);
+    await advance(page, 8000);
     const end = await activeScreen(page);
     record('touch/click restarts the 3-minute timer', still === 'screen-browse' && end === 'screen-landing', `still=${still} end=${end}`);
     await context.close();
@@ -434,9 +606,9 @@ async function runChanged(browser, origin) {
 
     const stillBrowsing = await activeScreen(page);
     const callsDuring = await homeCalls(page);
-    await advance(page, IDLE_MS - 1000);
+    await advance(page, IDLE_MS - 5000);
     const beforeReset = await activeScreen(page);
-    await advance(page, 2000);
+    await advance(page, 8000);
     const afterReset = await activeScreen(page);
     const ok = stillBrowsing === 'screen-browse' && callsDuring === 0 && beforeReset === 'screen-browse' && afterReset === 'screen-landing';
     record(
@@ -471,7 +643,7 @@ async function runChanged(browser, origin) {
       await forceScreen(page, screenId);
     }
     const before = await activeScreen(page);
-    await advance(page, IDLE_MS + 2000);
+    await advance(page, VIDEO_IDLE_MS + 2000);
     const after = await activeScreen(page);
     const calls = await homeCalls(page);
     const ok = before === screenId && after === screenId && calls === 0;
@@ -496,9 +668,10 @@ async function runChanged(browser, origin) {
     { id: 'modal-leave-guard', screen: 'modal-checkout', setup: 'detail-nopreview', key: 'leave-guard-on-detail' },
     { id: 'modal-label-email', screen: 'screen-browse' },
     { id: 'modal-home-confirm', screen: 'screen-browse' },
-    { id: 'preview-iframe', screen: 'modal-checkout', setup: 'detail-youtube' },
-    { id: 'preview-video', screen: 'modal-checkout', setup: 'detail-mp4' },
-    { id: 'preview-title-guard', screen: 'modal-checkout', setup: 'detail-youtube' }
+    { id: 'modal-lightbox', screen: 'modal-checkout', setup: 'detail-youtube', key: 'lightbox-on-youtube' },
+    { id: 'modal-wishlist-auth', screen: 'modal-checkout', setup: 'detail-youtube', key: 'auth-on-youtube' },
+    { id: 'keyboard-wrapper', screen: 'modal-checkout', setup: 'detail-mp4', key: 'keyboard-on-mp4' },
+    { id: 'modal-leave-guard', screen: 'modal-checkout', setup: 'detail-youtube', key: 'leave-guard-on-youtube' }
   ];
   summary.blockers = {};
   for (const blocker of blockers) {
@@ -509,11 +682,10 @@ async function runChanged(browser, origin) {
     if (blocker.setup === 'detail-nopreview') await openDetail(page, 'game-15');
     if (blocker.setup === 'detail-youtube') await openDetail(page, 'game-1');
     if (blocker.setup === 'detail-mp4') await openDetail(page, 'game-mp4');
-    if (blocker.id !== 'preview-iframe' && blocker.id !== 'preview-video') {
-      await showEl(page, blocker.id);
-    }
+    await showEl(page, blocker.id);
     const screenBefore = await activeScreen(page);
-    await advance(page, IDLE_MS + 2000);
+    const waitMs = (blocker.setup === 'detail-youtube' || blocker.setup === 'detail-mp4') ? VIDEO_IDLE_MS + 2000 : IDLE_MS + 2000;
+    await advance(page, waitMs);
     const screenAfter = await activeScreen(page);
     const calls = await homeCalls(page);
     const key = blocker.key || blocker.id;
@@ -521,23 +693,14 @@ async function runChanged(browser, origin) {
     summary.blockers[key] = { screenBefore, screenAfter, calls, ok };
     record('no reset while ' + key + ' open', ok, `screen=${screenAfter} homeCalls=${calls}`);
 
-    // fresh timer after closing
-    if (blocker.id === 'preview-iframe' || blocker.id === 'preview-video') {
-      await hideEl(page, blocker.id);
-      if (blocker.id === 'preview-iframe') await hideEl(page, 'preview-title-guard');
-    } else if (blocker.id === 'preview-title-guard') {
-      // Title guard sits on top of the YouTube iframe; both must be gone.
-      await hideEl(page, 'preview-title-guard');
-      await hideEl(page, 'preview-iframe');
-    } else {
-      await hideEl(page, blocker.id);
-    }
-    await advance(page, IDLE_MS - 1000);
+    await hideEl(page, blocker.id);
+    const freshMs = (blocker.setup === 'detail-youtube' || blocker.setup === 'detail-mp4') ? VIDEO_IDLE_MS : IDLE_MS;
+    await advance(page, freshMs - 5000);
     const still = await activeScreen(page);
-    await advance(page, 2500);
+    await advance(page, 8000);
     const ended = await activeScreen(page);
     const freshOk = still === screenBefore && ended === 'screen-landing';
-    record('fresh 3 min after closing ' + key, freshOk, `still=${still} ended=${ended}`);
+    record('fresh full timer after closing ' + key, freshOk, `still=${still} ended=${ended} freshMs=${freshMs}`);
     summary.blockers[key].fresh = { still, ended, freshOk };
     await context.close();
   }
@@ -661,7 +824,35 @@ async function main() {
       const html = fs.readFileSync(path.join(APP_DIR, 'index.html'), 'utf8');
       const match = html.match(/app\.js\?v=([\w.-]+)/);
       record('update check can see bumped app.js version', match && match[1] === '34', 'version=' + (match && match[1]));
-      record('index.html loads isolated idle-reset.js', html.includes('idle-reset.js?v=1'));
+      record('index.html loads isolated idle-reset.js v=2', html.includes('idle-reset.js?v=2') && html.includes('app.js?v=34'));
+
+      // leave guard baseline vs changed, real time, writes still blocked
+      {
+        const changedBag = { console: [], pageErrors: [], writes: [], blockedWrites: [], tapLogs: [] };
+        const changed = await newPage(browser, origin, changedBag, { clock: false });
+        const changedTitle = await runLeaveGuardTitleFlow(changed.page, false);
+        await changed.context.close();
+        const changedBlurPage = await newPage(browser, origin, changedBag, { clock: false });
+        const changedBlur = await runLeaveGuardPlayBlurFlow(changedBlurPage.page, false);
+        await changedBlurPage.context.close();
+
+        const baseServer2 = await startServer(BASELINE_DIR);
+        const baseBag = { console: [], pageErrors: [], writes: [], blockedWrites: [], tapLogs: [] };
+        const baseTitlePage = await newPage(browser, baseServer2.origin, baseBag, { clock: false });
+        const baseTitle = await runLeaveGuardTitleFlow(baseTitlePage.page, false);
+        await baseTitlePage.context.close();
+        const baseBlurPage = await newPage(browser, baseServer2.origin, baseBag, { clock: false });
+        const baseBlur = await runLeaveGuardPlayBlurFlow(baseBlurPage.page, false);
+        await baseBlurPage.context.close();
+        baseServer2.server.close();
+
+        const titleMatch = changedTitle.shown.display === 'flex' && baseTitle.shown.display === 'flex'
+          && changedTitle.after.screen === 'screen-landing' && baseTitle.after.screen === 'screen-landing';
+        const blurMatch = changedBlur.display !== 'flex' && baseBlur.display !== 'flex'
+          && changedBlur.screen === 'modal-checkout' && baseBlur.screen === 'modal-checkout';
+        record('leave guard title-strip flow matches baseline', titleMatch, JSON.stringify({ baseTitle, changedTitle }));
+        record('leave guard play/pause blur does not show popup, matching baseline', blurMatch, JSON.stringify({ baseBlur, changedBlur }));
+      }
       const idleSrc = fs.readFileSync(path.join(APP_DIR, 'idle-reset.js'), 'utf8');
       record('idle-reset.js has no visible UI strings', !/countdown|ARE YOU SURE|Tap Screen/i.test(idleSrc));
     }

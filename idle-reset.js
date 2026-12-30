@@ -6,11 +6,14 @@
 
   try {
     var IDLE_MS = 3 * 60 * 1000;
+    var VIDEO_IDLE_MS = 10 * 60 * 1000;
     var POLL_MS = 250;
     var lastActivity = new Date().getTime();
     var wasEligible = false;
     var resetting = false;
     var started = false;
+    var lastScreenId = '';
+    var lastTimeoutMs = IDLE_MS;
 
     var BLOCKING_IDS = [
       'modal-wishlist-view',
@@ -47,33 +50,26 @@
       return true;
     }
 
-    function previewBlocks() {
-      var iframe = byId('preview-iframe');
-      var video = byId('preview-video');
-      var titleGuard = byId('preview-title-guard');
-      var src;
+    function activeScreenId() {
+      var screen = document.querySelector('.screen.active');
+      return screen && screen.id ? screen.id : '';
+    }
 
-      /* Previews live on the detail screen. Ignore leftover iframe/video state
-         while that screen is hidden, or browse would never be eligible. */
+    /* Only the visible detail screen can count as a video page.
+       Leftover iframe/video state must not change the list timeout. */
+    function detailHasPreviewVideo() {
+      var iframe;
+      var video;
       if (activeScreenId() !== 'modal-checkout') return false;
-
+      iframe = byId('preview-iframe');
+      video = byId('preview-video');
       if (iframe && !iframe.classList.contains('hidden')) return true;
-      if (iframe) {
-        src = iframe.getAttribute('src') || iframe.src || '';
-        if (src && src !== 'about:blank' && isShown(iframe)) return true;
-      }
-
-      /* Visible or playing preview video counts as a game preview. */
       if (video && !video.classList.contains('hidden')) return true;
-      if (video) {
-        try {
-          if (video.paused === false) return true;
-        } catch (e2) {}
-        if (isShown(video)) return true;
-      }
-
-      if (titleGuard && isShown(titleGuard)) return true;
       return false;
+    }
+
+    function idleTimeoutMs() {
+      return detailHasPreviewVideo() ? VIDEO_IDLE_MS : IDLE_MS;
     }
 
     function overlayBlocks() {
@@ -84,16 +80,10 @@
       return false;
     }
 
-    function activeScreenId() {
-      var screen = document.querySelector('.screen.active');
-      return screen && screen.id ? screen.id : '';
-    }
-
     function isEligible() {
       var id = activeScreenId();
       if (id !== 'screen-browse' && id !== 'modal-checkout') return false;
       if (overlayBlocks()) return false;
-      if (previewBlocks()) return false;
       return true;
     }
 
@@ -117,7 +107,19 @@
 
     function tick() {
       var eligible;
+      var screenId;
+      var timeoutMs;
       try {
+        screenId = activeScreenId();
+        timeoutMs = idleTimeoutMs();
+        /* A screen or timeout change starts a fresh full timer, even with no input. */
+        if (screenId !== lastScreenId || timeoutMs !== lastTimeoutMs) {
+          lastScreenId = screenId;
+          lastTimeoutMs = timeoutMs;
+          wasEligible = false;
+          markActivity();
+          return;
+        }
         eligible = isEligible();
         if (!eligible) {
           wasEligible = false;
@@ -125,12 +127,12 @@
           return;
         }
         if (!wasEligible) {
-          /* A blocking state just ended: start a fresh full 3 minutes. */
+          /* A blocking state just ended: start a fresh full applicable timer. */
           wasEligible = true;
           markActivity();
           return;
         }
-        if ((nowMs() - lastActivity) >= IDLE_MS) fireReset();
+        if ((nowMs() - lastActivity) >= timeoutMs) fireReset();
       } catch (e4) {}
     }
 
@@ -140,12 +142,24 @@
       } catch (e5) {}
     }
 
-    function addListen(target, type) {
+    /* First tap into the YouTube player focuses the iframe and blurs this window.
+       Count that as activity. Do not focus, blur, preventDefault, or touch leave-guard state. */
+    function onWindowBlur() {
+      var iframe;
       try {
-        target.addEventListener(type, onInput, { capture: true, passive: true });
+        iframe = byId('preview-iframe');
+        if (!iframe || iframe.classList.contains('hidden')) return;
+        if (document.activeElement !== iframe) return;
+        markActivity();
+      } catch (e8) {}
+    }
+
+    function addListen(target, type, handler) {
+      try {
+        target.addEventListener(type, handler, { capture: true, passive: true });
       } catch (e6) {
         try {
-          target.addEventListener(type, onInput, true);
+          target.addEventListener(type, handler, true);
         } catch (e7) {}
       }
     }
@@ -168,9 +182,12 @@
         'input'
       ];
       for (i = 0; i < events.length; i++) {
-        addListen(window, events[i]);
-        addListen(document, events[i]);
+        addListen(window, events[i], onInput);
+        addListen(document, events[i], onInput);
       }
+      addListen(window, 'blur', onWindowBlur);
+      lastScreenId = activeScreenId();
+      lastTimeoutMs = idleTimeoutMs();
       markActivity();
       setInterval(tick, POLL_MS);
     }
